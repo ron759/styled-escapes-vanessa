@@ -68,9 +68,13 @@ function createBackend(opts) {
     const res = ctx.doPost({ postData: { contents: JSON.stringify(body) } });
     return JSON.parse(res.t);
   }
+  function get(params) {
+    const res = ctx.doGet({ parameter: params || {} });
+    return res.t;
+  }
   function login() { return post({ type: 'crmAuth', password: 'pw' }).token; }
   return {
-    ctx, props, tabs, post, login,
+    ctx, props, tabs, post, get, login,
     setNow(iso) { fixedNow = new RealDate(iso).getTime(); },
     seedLegacy(clients, todos) {
       // Pre-upgrade sheet: 10-col Clients header, 6-col Todos header

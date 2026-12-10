@@ -20,6 +20,9 @@
 //                                            the old behavior instantly)
 //    → Add property:  AI_DAILY_LIMIT     =  50  (optional — default is 50 if omitted;
 //                                            raise or lower this if needed)
+//    → Add property:  DEALS_SHEET_ID     =  (ID of the "Styled Escapes Deal Queue"
+//                                            sheet; feeds deals.html and deal.html
+//                                            through GET ?route=deals)
 //
 // 3. Create a Google Sheet:
 //    → Go to sheets.google.com → New blank spreadsheet
@@ -104,10 +107,130 @@ function doPost(e) {
   }
 }
 
-// doGet returns a minimal response — no information about the service
-function doGet() {
+// ================================================================
+// PUBLIC DEALS FEED  (GET  <web app url>?route=deals)
+// Reads the "Deals" tab of the Deal Queue sheet (Script Property
+// DEALS_SHEET_ID) and returns only rows whose Status is Approved and
+// whose Ends date is today or later (Central time). Read-only, no
+// secret or login needed, and it returns only the fields the website
+// shows: never Source or Notes. Cached for 5 minutes.
+// This block replaces the old one-line doGet().
+// ================================================================
+const DEALS_TAB       = 'Deals';
+const DEALS_TZ        = 'America/Chicago';
+const DEALS_CACHE_KEY = 'dealsFeed_v1';
+const DEALS_CACHE_SEC = 300;
+// Sheet header -> field name in the feed. Columns are found by header,
+// so they can be reordered in the sheet without breaking anything.
+const DEALS_HEADER_MAP = {
+  'id': 'id', 'status': 'status', 'supplier': 'supplier', 'title': 'title',
+  'tagline': 'tagline', 'price line': 'price', 'details line': 'details',
+  'highlight 1': 'h1', 'highlight 2': 'h2', 'highlight 3': 'h3',
+  'offer terms': 'terms', 'ends': 'ends'
+};
+
+function doGet(e) {
+  const route = (e && e.parameter && e.parameter.route) || '';
+  if (route === 'deals') {
+    return ContentService.createTextOutput(dealsFeedJson())
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+  // Anything else: empty response, no information about the service
   return ContentService.createTextOutput('').setMimeType(ContentService.MimeType.TEXT);
 }
+
+function dealsFeedJson() {
+  const cache = dealsCache();
+  if (cache) {
+    const hit = cache.get(DEALS_CACHE_KEY);
+    if (hit) return hit;
+  }
+  let out;
+  try {
+    out = JSON.stringify({ success: true, today: dealsToday(), deals: readApprovedDeals() });
+  } catch (err) {
+    // Don't cache failures, and don't leak details publicly
+    console.error('deals feed: ' + err.message);
+    return JSON.stringify({ success: false, deals: [] });
+  }
+  if (cache) { try { cache.put(DEALS_CACHE_KEY, out, DEALS_CACHE_SEC); } catch (e) {} }
+  return out;
+}
+
+function dealsCache() {
+  try { return (typeof CacheService !== 'undefined' && CacheService.getScriptCache) ? CacheService.getScriptCache() : null; }
+  catch (e) { return null; }
+}
+
+function dealsToday() { return Utilities.formatDate(new Date(), DEALS_TZ, 'yyyy-MM-dd'); }
+
+// Accepts a Sheets date, "2026-12-14", or "12/14/2026". Returns yyyy-MM-dd or ''.
+function dealsDateStr(v) {
+  if (v === null || v === undefined || v === '') return '';
+  if (Object.prototype.toString.call(v) === '[object Date]') {
+    return isNaN(v.getTime()) ? '' : Utilities.formatDate(v, DEALS_TZ, 'yyyy-MM-dd');
+  }
+  const s = String(v).trim();
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
+  if (m) return m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+  m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
+  if (m) return m[3] + '-' + ('0' + m[1]).slice(-2) + '-' + ('0' + m[2]).slice(-2);
+  return '';
+}
+
+function dealsText(v, max) {
+  return String(v === null || v === undefined ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function readApprovedDeals() {
+  const id = PropertiesService.getScriptProperties().getProperty('DEALS_SHEET_ID');
+  if (!id) throw new Error('DEALS_SHEET_ID not set');
+  const sh = SpreadsheetApp.openById(id).getSheetByName(DEALS_TAB);
+  if (!sh) throw new Error('Deals tab missing');
+  const rows = sh.getDataRange().getValues();
+  if (rows.length < 2) return [];
+
+  const col = {};
+  rows[0].forEach(function (h, i) {
+    const key = DEALS_HEADER_MAP[String(h).trim().toLowerCase()];
+    if (key && !(key in col)) col[key] = i;
+  });
+  if (!('id' in col) || !('status' in col) || !('title' in col) || !('ends' in col)) {
+    throw new Error('Deals header row is missing ID, Status, Title or Ends');
+  }
+  const get = function (r, k) { return (k in col) ? r[col[k]] : ''; };
+
+  const today = dealsToday();
+  const seen = {};
+  const deals = [];
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (dealsText(get(r, 'status'), 20).toLowerCase() !== 'approved') continue;
+    const dealId = dealsText(get(r, 'id'), 80).toLowerCase();
+    // An ID belongs to its first Approved row, even once that row expires
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(dealId) || seen[dealId]) continue;
+    seen[dealId] = true;
+    const title = dealsText(get(r, 'title'), 120);
+    const ends = dealsDateStr(get(r, 'ends'));
+    if (!title || !ends || ends < today) continue;
+    deals.push({
+      id: dealId,
+      supplier: dealsText(get(r, 'supplier'), 60),
+      title: title,
+      tagline: dealsText(get(r, 'tagline'), 200),
+      price: dealsText(get(r, 'price'), 80),
+      details: dealsText(get(r, 'details'), 160),
+      highlights: ['h1', 'h2', 'h3'].map(function (k) { return dealsText(get(r, k), 200); })
+                                    .filter(function (s) { return s; }),
+      terms: dealsText(get(r, 'terms'), 1500),
+      ends: ends
+    });
+  }
+  // Soonest-ending first, so the most urgent deal leads the page
+  deals.sort(function (a, b) { return a.ends < b.ends ? -1 : a.ends > b.ends ? 1 : 0; });
+  return deals.slice(0, 50);
+}
+// ===================== END PUBLIC DEALS FEED =====================
 
 
 

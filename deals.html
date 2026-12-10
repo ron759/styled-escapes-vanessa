@@ -485,31 +485,20 @@ body { padding-top: 100px; }
 
   <div class="deals-section-label">Active deals</div>
 
-  <div class="deals-grid">
+  <div class="deals-grid" id="dealsGrid">
 
-    <!-- ============================================================ -->
-    <!-- PASTE DEAL CARDS BELOW THIS LINE                             -->
-    <!-- Each card comes from the Deal Formatter (download card file) -->
-    <!-- ============================================================ -->
-
-   
-        <!-- DEAL CARD: Hoteles Xcaret, Riviera Maya · Posted December 9, 2026 -->
-    <a class="deal-card" href="deal-hoteles-xcaret-riviera-maya.html">
-      <div class="deal-card-inner">
-        <div class="deal-card-eyebrow">Vacation Express</div>
-        <h3 class="deal-card-title">Hoteles Xcaret, Riviera Maya</h3>
-        <p class="deal-card-tagline">Up to $400 off for couples, or the kids stay free.</p>
-        <div class="deal-card-price">Up to $400 off</div>
-        <div class="deal-card-meta">All-inclusive packages · Select dates and rooms</div>
-        <div class="deal-card-urgency">⚠ Book by December 14, 2026</div>
-        <div class="deal-card-cta">View deal →</div>
+    <!-- Deal cards are filled in below from the Deal Queue Google Sheet  -->
+    <!-- (Approved rows whose Ends date hasn't passed). Don't paste cards here. -->
+    <div class="empty-state" id="dealsStatus">
+      <p>Loading current deals…</p>
+    </div>
+    <noscript>
+      <div class="empty-state">
+        <h3>See Vanessa's current deals</h3>
+        <p>This page needs JavaScript to show deals. You can still browse every trip she offers.</p>
+        <a href="https://vjacobs.dreamvacations.com">Browse all trips</a>
       </div>
-    </a>
-    <!-- END DEAL CARD: Hoteles Xcaret, Riviera Maya -->
-
-    <!-- ============================================================ -->
-    <!-- PASTE DEAL CARDS ABOVE THIS LINE                             -->
-    <!-- ============================================================ -->
+    </noscript>
 
   </div>
 
@@ -579,6 +568,64 @@ if (reveals.length > 0) {
 }
 
 
+
+// ── Deal cards from the Deal Queue sheet (via the Apps Script feed) ──
+(function () {
+  var FEED_URL = 'https://script.google.com/macros/s/AKfycbzwpKU33T2fYOOE1a6RPTAtysw-lGEQM7YdV2GHqm5WBI9XxBoC3zCQDbLSOxP4qb8a/exec?route=deals';
+  var MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  var grid = document.getElementById('dealsGrid');
+  var status = document.getElementById('dealsStatus');
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text) n.textContent = text;
+    return n;
+  }
+  function longDate(ymd) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd || '');
+    return m ? MONTHS[+m[2] - 1] + ' ' + (+m[3]) + ', ' + m[1] : '';
+  }
+  function showEmpty(title, text) {
+    status.innerHTML = '';
+    status.appendChild(el('h3', '', title));
+    status.appendChild(el('p', '', text));
+    var a = el('a', '', 'Start planning');
+    a.href = '/vanessa-travel-chatbot.html';
+    status.appendChild(a);
+  }
+  function card(d) {
+    var a = el('a', 'deal-card');
+    a.href = 'deal.html?d=' + encodeURIComponent(d.id);
+    var inner = el('div', 'deal-card-inner');
+    if (d.supplier) inner.appendChild(el('div', 'deal-card-eyebrow', d.supplier));
+    inner.appendChild(el('h3', 'deal-card-title', d.title));
+    if (d.tagline) inner.appendChild(el('p', 'deal-card-tagline', d.tagline));
+    if (d.price) inner.appendChild(el('div', 'deal-card-price', d.price));
+    if (d.details) inner.appendChild(el('div', 'deal-card-meta', d.details));
+    var by = longDate(d.ends);
+    if (by) inner.appendChild(el('div', 'deal-card-urgency', '\u26A0 Book by ' + by));
+    inner.appendChild(el('div', 'deal-card-cta', 'View deal \u2192'));
+    a.appendChild(inner);
+    return a;
+  }
+
+  fetch(FEED_URL)
+    .then(function (r) { return r.json(); })
+    .then(function (feed) {
+      if (!feed || !feed.success) throw new Error('feed');
+      var deals = feed.deals || [];
+      if (!deals.length) {
+        showEmpty('New deals are on the way', "Vanessa is lining up her next hand-picked offers. Tell her where you'd like to go and she'll find the right trip for you.");
+        return;
+      }
+      status.parentNode.removeChild(status);
+      deals.forEach(function (d) { grid.appendChild(card(d)); });
+    })
+    .catch(function () {
+      showEmpty("We couldn't load deals just now", "Please try again in a moment, or tell Vanessa where you'd like to go and she'll find the right trip for you.");
+    });
+})();
 </script>
 </body>
 </html>
