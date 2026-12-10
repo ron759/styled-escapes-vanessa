@@ -164,11 +164,17 @@ function dealsCache() {
 
 function dealsToday() { return Utilities.formatDate(new Date(), DEALS_TZ, 'yyyy-MM-dd'); }
 
-// Accepts a Sheets date, "2026-12-14", or "12/14/2026". Returns yyyy-MM-dd or ''.
+// Accepts a Sheets date or date serial, "2026-12-14", or "12/14/2026". Returns yyyy-MM-dd or ''.
 function dealsDateStr(v) {
   if (v === null || v === undefined || v === '') return '';
   if (Object.prototype.toString.call(v) === '[object Date]') {
     return isNaN(v.getTime()) ? '' : Utilities.formatDate(v, DEALS_TZ, 'yyyy-MM-dd');
+  }
+  if (typeof v === 'number' && v > 20000 && v < 80000) {
+    // A Sheets date serial (days since 1899-12-30), e.g. when the column's
+    // format is Number with a date pattern
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(v) * 86400000);
+    return d.toISOString().slice(0, 10);
   }
   const s = String(v).trim();
   let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);

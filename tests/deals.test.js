@@ -18,14 +18,16 @@ b.tabs.Deals = { rows: [H,
   row('no-date', 'Approved', ''),
   row('us-date', 'Approved', '12/20/2026'),
   row('date-obj', 'Approved', new Date('2026-12-25T12:00:00Z')),
+  row('serial-date', 'Approved', 46370),
 ] };
 
 const getFeed = () => JSON.parse(b.get({ route: 'deals' }));
 let f = getFeed();
 t('feed ok', f.success === true, f);
 const ids = f.deals.map(d => d.id);
-t('only approved + unexpired + valid', JSON.stringify(ids) === JSON.stringify(['ends-today', 'hoteles-xcaret-riviera-maya', 'us-date', 'date-obj']), ids);
+t('only approved + unexpired + valid', JSON.stringify(ids) === JSON.stringify(['ends-today', 'hoteles-xcaret-riviera-maya', 'serial-date', 'us-date', 'date-obj']), ids);
 t('duplicate id: first row wins', f.deals.find(d => d.id === 'hoteles-xcaret-riviera-maya').ends === '2026-12-14');
+t('serial date read as 2026-12-14', f.deals.find(d => d.id === 'serial-date').ends === '2026-12-14');
 t('us date normalised', f.deals.find(d => d.id === 'us-date').ends === '2026-12-20');
 t('no private fields', !JSON.stringify(f).includes('SECRET') && !('status' in f.deals[0]));
 t('empty highlight dropped', JSON.stringify(f.deals[0].highlights) === '["H1","H3"]', f.deals[0].highlights);
