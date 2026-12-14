@@ -58,7 +58,8 @@ function createBackend(opts) {
     __locks: 0,
     Session: { getScriptTimeZone: () => 'America/Chicago' },
     SpreadsheetApp: { openById: () => ss },
-    UrlFetchApp: {}, CacheService: {}
+    UrlFetchApp: {}, CacheService: {},
+    MailApp: { sent: [], fail: false, sendEmail(m) { if (this.fail) throw new Error('mail down'); this.sent.push(m); } }
   };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'apps-script', 'Code.gs'), 'utf8'), ctx);
