@@ -428,15 +428,30 @@ function missingDetails(f) {
 function chatbotBoxHtml(f) {
   var raw = f.chatbotRaw;
   if (!Array.isArray(raw) || !raw.length) return '';
+  var isDeal = raw.some(function(r) { return r && r.kind === 'deal'; });
   var inner = raw.map(function(r) {
     var when = r.at ? new Date(r.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+    if (r.kind === 'deal') {
+      var d = r.deal || {};
+      var who = [r.adults ? r.adults + ' adult' + (r.adults === '1' ? '' : 's') : '', r.children ? r.children + ' child' + (r.children === '1' ? '' : 'ren') : ''].filter(Boolean).join(', ');
+      var dealLine = esc(d.title || d.id || '—') + (d.price ? ' (' + esc(d.price) + ')' : '') +
+        (/^https:\/\//.test(d.link || '') ? ' · <a href="' + esc(d.link) + '" target="_blank" rel="noopener">deal page</a>' : '') +
+        (d.ended ? ' <strong>· had ended when they asked</strong>' : '');
+      return '<div class="tr-bot"><div class="tr-muted">' + esc(when) + '</div>' +
+        '<div><strong>Deal:</strong> ' + dealLine + '</div>' +
+        '<div><strong>Who:</strong> ' + esc(who || '—') + '</div>' +
+        '<div><strong>When:</strong> ' + esc(r.dates || '—') + '</div>' +
+        '<div><strong>From:</strong> ' + esc(r.departFrom || '—') + '</div>' +
+        '<div><strong>Reach by:</strong> ' + esc([r.contactMethod, r.bestTime].filter(Boolean).join(', ') || '—') + '</div>' +
+        '<div><strong>Message:</strong> ' + esc(r.message || '—') + '</div></div>';
+    }
     return '<div class="tr-bot"><div class="tr-muted">' + esc(when) + '</div>' +
       '<div><strong>Where:</strong> ' + esc(r.destination || '—') + '</div>' +
       '<div><strong>When:</strong> ' + esc(r.dates || '—') + '</div>' +
       '<div><strong>Who:</strong> ' + esc(r.travelers || '—') + '</div>' +
       '<div><strong>Budget:</strong> ' + esc(r.budget || '—') + '</div></div>';
   }).join('');
-  return section('bot', 'From the chatbot (their own words)', inner, true);
+  return section('bot', isDeal ? 'From the deal inquiry form (their own words)' : 'From the chatbot (their own words)', inner, true);
 }
 
 function renderTripForm() {

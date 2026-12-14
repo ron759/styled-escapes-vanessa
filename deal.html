@@ -125,7 +125,7 @@ footer { background: var(--ink); padding:60px 52px 32px; text-align:center; bord
   </div>
   <p class="page-hero-sub" id="dealHeroSub"></p>
   <div class="page-hero-actions">
-    <a href="https://vjacobs.dreamvacations.com" class="btn-primary">Book with Vanessa</a>
+    <a href="vanessa-travel-chatbot.html" class="btn-primary" id="heroBook">Book with Vanessa</a>
     <a href="deals.html" class="btn-ghost">Back to All Deals</a>
   </div>
 </section>
@@ -203,12 +203,14 @@ footer { background: var(--ink); padding:60px 52px 32px; text-align:center; bord
 // Page address: deal.html?d=<deal id>. Only Approved, unexpired deals come back.
 (function () {
   var FEED_URL = 'https://script.google.com/macros/s/AKfycbzwpKU33T2fYOOE1a6RPTAtysw-lGEQM7YdV2GHqm5WBI9XxBoC3zCQDbLSOxP4qb8a/exec?route=deals';
-  var BOOK_URL = 'https://vjacobs.dreamvacations.com';
   var MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
   var box = document.getElementById('dealBox');
   var heroTitle = document.getElementById('dealHeroTitle');
   var heroSub = document.getElementById('dealHeroSub');
   var id = (new URLSearchParams(location.search).get('d') || '').toLowerCase();
+  // "Book with Vanessa" opens the inquiry form for this deal, so the deal isn't lost
+  var bookUrl = 'deal-inquiry.html?d=' + encodeURIComponent(id);
+  if (/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id)) document.getElementById('heroBook').href = bookUrl;
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -249,7 +251,7 @@ footer { background: var(--ink); padding:60px 52px 32px; text-align:center; bord
     if (by) box.appendChild(el('p', 'deal-box-urgency', '\u26A0 Book by ' + by));
     if (d.terms) box.appendChild(el('p', 'deal-box-terms', d.terms));
     var cta = el('a', 'deal-box-cta', 'Book with Vanessa →');
-    cta.href = BOOK_URL;
+    cta.href = bookUrl;
     box.appendChild(cta);
   }
 

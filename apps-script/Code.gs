@@ -23,6 +23,11 @@
 //    → Add property:  DEALS_SHEET_ID     =  (ID of the "Styled Escapes Deal Queue"
 //                                            sheet; feeds deals.html and deal.html
 //                                            through GET ?route=deals)
+//    → Optional:      INQUIRY_EMAIL_TO / INQUIRY_EMAIL_CC / SITE_URL /
+//                     INQUIRY_DAILY_LIMIT  (deal inquiry emails; see the
+//                     "Deal inquiry" section for defaults)
+//    → Deal inquiries send email with MailApp: the first deploy after adding
+//      them asks you to approve "Send email as you". Approve it once.
 //
 // 3. Create a Google Sheet:
 //    → Go to sheets.google.com → New blank spreadsheet
@@ -277,7 +282,7 @@ function validToken(t) {
 // Everything not listed here requires a valid token.
 function isPublicRoute(d) {
   if (d.type === 'crmAuth') return true;                                  // login itself
-  if (d.type === 'crm' && (d.action === 'chatbotLead' || d.action === 'leadCapture')) return true;
+  if (d.type === 'crm' && (d.action === 'chatbotLead' || d.action === 'leadCapture' || d.action === 'dealInquiry')) return true;
   if (d.type === 'itinerary' && d.action === 'getItinerary') return true;  // client share link
   if (!d.type) return true;                                               // chatbot AI follow-up draft
   return false;
@@ -545,6 +550,9 @@ function crmDispatch(data) {
         return corsOutput({ success: true, isNew: !existing });
       }
     }
+
+    // ── Deal inquiry: public form behind "Book with Vanessa" ──
+    case 'dealInquiry': return corsOutput(dealInquiryAction(data));
 
     // ── Chatbot: create-or-update from a chatbot submission ─────
     // Accepts { action:'chatbotLead', lead: { name, email, phone,
@@ -1093,6 +1101,287 @@ function findRecentChatbotTrip(clientId) {
   mine.sort(function(a, b) { return Date.parse(b.createdAt) - Date.parse(a.createdAt); });
   return mine[0] || null;
 }
+
+// ================================================================
+// Deal inquiry  (public: deal-inquiry.html → { type:'crm', action:'dealInquiry' })
+// ================================================================
+// A visitor clicks "Book with Vanessa" on a deal page and fills in a short
+// form. The page sends only the deal id and their answers; the deal's
+// title/price come from the Deal Queue sheet here, so they can't be faked.
+// Creates (or reuses, by email) the client, a Trip at Inquiry with the deal
+// attached, a note, the usual next-day follow-up todo, and emails Vanessa.
+//
+// Optional Script Properties:
+//   INQUIRY_EMAIL_TO     (default v.jacobs@dreamvacations.com)
+//   INQUIRY_EMAIL_CC     (default travel@myjacobs.com; set to none for no CC)
+//   SITE_URL             (default https://styledescapesbyvanessa.com)
+//   INQUIRY_DAILY_LIMIT  (default 40 inquiries a day, then the page asks people to email)
+const INQUIRY_EMAIL_TO_DEFAULT = 'v.jacobs@dreamvacations.com';
+const INQUIRY_EMAIL_CC_DEFAULT = 'travel@myjacobs.com';
+const SITE_URL_DEFAULT         = 'https://styledescapesbyvanessa.com';
+const INQUIRY_DAILY_LIMIT_DEFAULT = 40;
+const INQUIRY_MIN_FILL_MS      = 4000;  // faster than this = a bot
+const INQUIRY_MERGE_HOURS      = 24;    // same email + same deal inside this window joins one trip
+const INQUIRY_MAX_PER_TRIP     = 3;     // repeat submits per trip in that window before we ignore them
+const CONTACT_METHODS_OK = ['Call', 'Email', 'Text'];
+const CONTACT_TIMES_OK   = ['Morning', 'Noon', 'Night', 'Anytime'];
+
+function inquiryProp(k, dflt) {
+  const v = PropertiesService.getScriptProperties().getProperty(k);
+  return (v === null || v === undefined || v === '') ? dflt : v;
+}
+
+// The deal row for this id, whether or not it has ended. Same rule as the
+// feed: an id belongs to its first Approved row. Returns null if not found.
+function findDealForInquiry(dealId) {
+  try {
+    const id = PropertiesService.getScriptProperties().getProperty('DEALS_SHEET_ID');
+    if (!id) return null;
+    const sh = SpreadsheetApp.openById(id).getSheetByName(DEALS_TAB);
+    if (!sh) return null;
+    const rows = sh.getDataRange().getValues();
+    if (rows.length < 2) return null;
+    const col = {};
+    rows[0].forEach(function (h, i) {
+      const key = DEALS_HEADER_MAP[String(h).trim().toLowerCase()];
+      if (key && !(key in col)) col[key] = i;
+    });
+    if (!('id' in col) || !('status' in col)) return null;
+    const get = function (r, k) { return (k in col) ? r[col[k]] : ''; };
+    for (let i = 1; i < rows.length; i++) {
+      const r = rows[i];
+      if (dealsText(get(r, 'status'), 20).toLowerCase() !== 'approved') continue;
+      if (dealsText(get(r, 'id'), 80).toLowerCase() !== dealId) continue;
+      const ends = dealsDateStr(get(r, 'ends'));
+      return {
+        id: dealId,
+        title: dealsText(get(r, 'title'), 120),
+        supplier: dealsText(get(r, 'supplier'), 60),
+        price: dealsText(get(r, 'price'), 80),
+        details: dealsText(get(r, 'details'), 160),
+        ends: ends,
+        ended: !!ends && ends < dealsToday()
+      };
+    }
+  } catch (err) {
+    console.error('dealInquiry deal lookup: ' + err.message);
+  }
+  return null;
+}
+
+// One-a-day counter in Script Properties. Returns false once the limit is hit.
+function inquiryUnderDailyLimit() {
+  const P = PropertiesService.getScriptProperties();
+  const limit = parseInt(inquiryProp('INQUIRY_DAILY_LIMIT', String(INQUIRY_DAILY_LIMIT_DEFAULT)), 10) || INQUIRY_DAILY_LIMIT_DEFAULT;
+  const today = todayStr();
+  const count = P.getProperty('INQUIRY_DATE') === today ? (parseInt(P.getProperty('INQUIRY_COUNT') || '0', 10) || 0) : 0;
+  if (count >= limit) return false;
+  P.setProperty('INQUIRY_DATE', today);
+  P.setProperty('INQUIRY_COUNT', String(count + 1));
+  return true;
+}
+
+function nonNegInt(v, max) {
+  const n = parseInt(String(v == null ? '' : v).trim(), 10);
+  return (isNaN(n) || n < 0) ? '' : String(Math.min(n, max));
+}
+
+function dealInquiryAction(data) {
+  // Bots: the hidden field got filled, or the form came back impossibly fast.
+  // Answer like it worked so they don't learn anything, and save nothing.
+  if (String(data.website || '').trim() !== '' ||
+      (Number(data.elapsedMs) || 0) < INQUIRY_MIN_FILL_MS) {
+    return { success: true };
+  }
+
+  const dealId = String(data.dealId || '').trim().toLowerCase();
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(dealId) || dealId.length > 80) {
+    return { success: false, error: 'Unknown deal' };
+  }
+  const L = data.lead || {};
+  const name  = clip(String(L.name || '').replace(/\s+/g, ' ').trim(), 120);
+  const email = clip(String(L.email || '').trim(), 200);
+  const emailLower = email.toLowerCase();
+  if (!name) return { success: false, error: 'Name required' };
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { success: false, error: 'Valid email required' };
+
+  const sub = {
+    kind:          'deal',
+    at:            nowIso(),
+    name:          name,
+    email:         email,
+    phone:         clip(String(L.phone || '').trim(), 40),
+    contactMethod: CONTACT_METHODS_OK.indexOf(L.contactMethod) >= 0 ? L.contactMethod : '',
+    bestTime:      CONTACT_TIMES_OK.indexOf(L.bestTime) >= 0 ? L.bestTime : '',
+    adults:        nonNegInt(L.adults, 50),
+    children:      nonNegInt(L.children, 50),
+    dates:         clip(String(L.dates || '').trim(), 300),
+    departFrom:    clip(String(L.departFrom || '').trim(), 120),
+    message:       clip(String(L.message || '').trim(), 2000)
+  };
+
+  const found = findDealForInquiry(dealId);
+  const deal = found || { id: dealId, title: clip(String(data.dealTitle || '').trim(), 120), price: '', supplier: '', details: '', ends: '', ended: false, missing: true };
+  const site = String(inquiryProp('SITE_URL', SITE_URL_DEFAULT)).replace(/\/+$/, '');
+  deal.link = site + '/deal.html?d=' + encodeURIComponent(dealId);
+  sub.deal = { id: deal.id, title: deal.title, price: deal.price, ends: deal.ends, ended: deal.ended, missing: !!deal.missing, link: deal.link };
+  const dealName = deal.title || dealId;
+
+  // ── Client: reuse by email, else create ─────────────────────────
+  const clients = getClients();
+  const existing = clients.find(function (c) { return (c.email || '').trim().toLowerCase() === emailLower; }) || null;
+
+  // ── Same person, same deal, recently? Join that trip. ──────────
+  let recent = null;
+  if (existing) {
+    const cutoff = Date.now() - INQUIRY_MERGE_HOURS * 3600 * 1000;
+    recent = getTrips().filter(function (t) {
+      return t.clientId === existing.id && t.createdVia === 'deal' &&
+             Date.parse(t.createdAt) >= cutoff &&
+             t.details && t.details.dealId === dealId;
+    }).sort(function (a, b) { return Date.parse(b.createdAt) - Date.parse(a.createdAt); })[0] || null;
+    if (recent && Array.isArray(recent.chatbotRaw) && recent.chatbotRaw.length >= INQUIRY_MAX_PER_TRIP) {
+      return { success: true };   // enough repeats; quietly ignore
+    }
+  }
+
+  if (!inquiryUnderDailyLimit()) return { success: false, error: 'BUSY' };
+
+  const ts = nowStr();
+  let clientId;
+  if (existing) {
+    clientId = existing.id;
+    const sheet = getSheet(TAB_CLIENTS);
+    const row = findRow(sheet, clientId);
+    if (row > 0) {
+      const old = sheet.getRange(row, 1, 1, 12).getValues()[0];
+      // Only fill blanks; never overwrite what Vanessa has on file
+      if (!cellStr(old, 3) && sub.phone) sheet.getRange(row, 4).setValue(sub.phone);
+      if (!cellStr(old, 10) && sub.bestTime) sheet.getRange(row, 11).setValue(sub.bestTime);
+      if (!cellStr(old, 11) && sub.contactMethod) sheet.getRange(row, 12).setValue(sub.contactMethod);
+    }
+  } else {
+    clientId = genId();
+    getSheet(TAB_CLIENTS).appendRow([
+      clientId, name, email, sub.phone, '', '', 'Website deal', JSON.stringify([]),
+      '', ts, sub.bestTime, sub.contactMethod
+    ]);
+  }
+
+  // ── Note on the client (shows on the Notes tab) ─────────────────
+  const travelers = [sub.adults ? sub.adults + ' adult' + (sub.adults === '1' ? '' : 's') : '',
+                     sub.children ? sub.children + ' child' + (sub.children === '1' ? '' : 'ren') : ''].filter(Boolean).join(', ');
+  const noteText =
+    'Deal Inquiry — submitted on the website ' + ts + '\n' +
+    '──────────────────────────────\n' +
+    'Deal:         ' + dealName + (deal.price ? ' (' + deal.price + ')' : '') + '\n' +
+    (deal.ended ? 'NOTE:         this deal had ended (' + deal.ends + ') when they asked\n' : '') +
+    (deal.missing ? 'NOTE:         this deal id was not found in the Deal Queue\n' : '') +
+    'Link:         ' + deal.link + '\n' +
+    'Travelers:    ' + (travelers || 'Not provided') + '\n' +
+    'Dates:        ' + (sub.dates || 'Not provided') + '\n' +
+    'Departing:    ' + (sub.departFrom || 'Not provided') + '\n' +
+    'Phone:        ' + (sub.phone || 'Not provided') + '\n' +
+    'Prefers:      ' + ([sub.contactMethod, sub.bestTime].filter(Boolean).join(', ') || 'Not provided') + '\n' +
+    'Message:      ' + (sub.message || '—');
+  getSheet(TAB_NOTES).appendRow([genId(), clientId, noteText, ts]);
+
+  // ── Trip ────────────────────────────────────────────────────────
+  const clientObj = { id: clientId, name: (existing && existing.name) || name };
+  const inquiryText = 'Follow up with ' + clientObj.name + ' — deal inquiry: ' + dealName;
+  let tripId, merged = false;
+  if (recent) {
+    const f = findTrip(recent.id);
+    const raw = Array.isArray(f.trip.chatbotRaw) ? f.trip.chatbotRaw : [];
+    raw.push(sub);
+    f.trip.chatbotRaw = raw;
+    f.trip.updatedAt = nowIso();
+    f.trip.lastActivityAt = f.trip.updatedAt;
+    writeTrip(f.sheet, f.row, f.trip);
+    tripId = f.trip.id; merged = true;
+    const open = getAutoTodos(tripId).some(function (t) { return t.autoKey === 'inquiry-followup' && !t.done; });
+    if (!open) createAutoTodo(f.trip, 'inquiry-followup', inquiryText, addDaysStr(todayStr(), 1));
+  } else {
+    const now = nowIso();
+    const trip = {};
+    TRIP_COLS.forEach(function (c) { trip[c] = ''; });
+    trip.childAges = [];
+    trip.details = { dealId: dealId, dealTitle: deal.title, dealPrice: deal.price, dealEnds: deal.ends, dealLink: deal.link };
+    trip.id = genId();
+    trip.clientId = clientId;
+    trip.createdVia = 'deal';
+    trip.createdAt = now; trip.updatedAt = now;
+    trip.status = 'Inquiry'; trip.statusChangedAt = now; trip.lastActivityAt = now;
+    trip.source = 'Website deal';
+    trip.destination = clip(dealName, 1000);
+    trip.adults = sub.adults;
+    trip.children = sub.children;
+    trip.estDates = sub.dates;
+    trip.departFrom = sub.departFrom;
+    trip.chatbotRaw = [sub];
+    trip.title = tripTitle(trip);
+    getSheet(TAB_TRIPS).appendRow(tripToRow(trip));
+    runTripAutomation(trip, null, clientObj, { inquiryText: inquiryText });
+    tripId = trip.id;
+  }
+
+  const emailed = sendDealInquiryEmail(sub, deal, { isNewClient: !existing, merged: merged, travelers: travelers });
+  return { success: true, emailed: emailed };
+}
+
+function inquiryEsc(s) {
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// Emails Vanessa (CC Ron). A failed email never loses the CRM record.
+function sendDealInquiryEmail(sub, deal, info) {
+  try {
+    if (typeof MailApp === 'undefined') return false;
+    const to = inquiryProp('INQUIRY_EMAIL_TO', INQUIRY_EMAIL_TO_DEFAULT);
+    const cc = inquiryProp('INQUIRY_EMAIL_CC', INQUIRY_EMAIL_CC_DEFAULT);
+    const dealName = deal.title || deal.id;
+    const subject = (info.merged ? 'Updated deal inquiry — ' : 'New deal inquiry — ') +
+                    sub.name + ' · ' + dealName;
+    const rows = [
+      ['Deal', dealName + (deal.price ? ' (' + deal.price + ')' : '')],
+      deal.ended ? ['Heads up', 'This deal had ended (' + deal.ends + ') when they asked'] : null,
+      deal.missing ? ['Heads up', 'This deal id was not found in the Deal Queue: ' + deal.id] : null,
+      ['Name', sub.name],
+      ['Email', sub.email],
+      ['Phone', sub.phone || 'Not provided'],
+      ['Prefers', [sub.contactMethod, sub.bestTime].filter(Boolean).join(', ') || 'Not provided'],
+      ['Travelers', info.travelers || 'Not provided'],
+      ['Dates', sub.dates || 'Not provided'],
+      ['Departing from', sub.departFrom || 'Not provided'],
+      ['Message', sub.message || '—'],
+      ['In the CRM', info.isNewClient ? 'New client added' : 'Added to their existing client record']
+    ].filter(Boolean);
+    const text = rows.map(function (r) { return r[0] + ': ' + r[1]; }).join('\n') +
+                 '\n\nDeal page: ' + deal.link +
+                 '\nA follow-up todo is on the CRM for tomorrow.';
+    const html =
+      '<div style="font-family:Georgia,serif;color:#060F1C;max-width:560px">' +
+      '<h2 style="color:#1A4A5C;font-weight:normal;margin:0 0 4px">' + (info.merged ? 'Updated deal inquiry' : 'New deal inquiry') + '</h2>' +
+      '<p style="color:#C4503A;margin:0 0 16px;font-family:Arial,sans-serif;font-size:14px">' + inquiryEsc(dealName) + '</p>' +
+      '<table style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:14px">' +
+      rows.map(function (r) {
+        return '<tr><td style="padding:6px 14px 6px 0;color:#1A4A5C;vertical-align:top;white-space:nowrap"><strong>' + inquiryEsc(r[0]) + '</strong></td>' +
+               '<td style="padding:6px 0;white-space:pre-wrap">' + inquiryEsc(r[1]) + '</td></tr>';
+      }).join('') +
+      '</table>' +
+      '<p style="font-family:Arial,sans-serif;font-size:14px;margin-top:18px"><a href="' + inquiryEsc(deal.link) + '" style="color:#C8852A">See the deal page</a> · A follow-up todo is on the CRM for tomorrow.</p>' +
+      '<p style="font-family:Arial,sans-serif;font-size:12px;color:#777">Reply to this email to answer ' + inquiryEsc(sub.name) + ' directly.</p>' +
+      '</div>';
+    const msg = { to: to, subject: subject, body: text, htmlBody: html, replyTo: sub.email, name: 'Styled Escapes website' };
+    if (cc && String(cc).toLowerCase() !== 'none') msg.cc = cc;
+    MailApp.sendEmail(msg);
+    return true;
+  } catch (err) {
+    console.error('dealInquiry email: ' + err.message);
+    return false;
+  }
+}
+// ===================== END DEAL INQUIRY =====================
 
 // ── Sheet helpers ────────────────────────────────────────────────
 
