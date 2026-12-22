@@ -296,6 +296,27 @@ footer {
 .footer-hr { width: 100%; height: 1px; background: rgba(184,146,42,0.08); margin-bottom: 20px; }
 .footer-legal { font-size: 10px; color: rgba(184,146,42,0.70); letter-spacing: 0.06em; font-family: var(--font-sans); }
 </style>
+<!-- Vercel Web Analytics: counts page views. Deal pages are reported as /deal/<id> so each deal gets its own count; other query details are dropped except utm tags. -->
+<script>
+  window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+  window.va('beforeSend', function (event) {
+    try {
+      var u = new URL(event.url);
+      var d = u.searchParams.get('d');
+      var keep = new URLSearchParams();
+      ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'].forEach(function (k) {
+        var v = u.searchParams.get(k); if (v) keep.set(k, v);
+      });
+      if (d && /^\/deal(-inquiry)?(\.html)?$/.test(u.pathname)) {
+        u.pathname = u.pathname.replace(/\.html$/, '') + '/' + encodeURIComponent(d.toLowerCase());
+      }
+      u.search = keep.toString();
+      u.hash = '';
+      return Object.assign({}, event, { url: u.toString() });
+    } catch (e) { return event; }
+  });
+</script>
+<script defer src="/_vercel/insights/script.js"></script>
 </head>
 <body>
 

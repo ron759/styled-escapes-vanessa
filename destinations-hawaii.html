@@ -467,6 +467,27 @@ footer { background: var(--ink); padding: 60px 52px 32px; text-align: center; bo
 body { padding-top: 100px; }
 .nav.scrolled { background: rgba(253,250,244,0.99); box-shadow: 0 2px 20px rgba(184,146,42,0.1); }
 </style>
+<!-- Vercel Web Analytics: counts page views. Deal pages are reported as /deal/<id> so each deal gets its own count; other query details are dropped except utm tags. -->
+<script>
+  window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+  window.va('beforeSend', function (event) {
+    try {
+      var u = new URL(event.url);
+      var d = u.searchParams.get('d');
+      var keep = new URLSearchParams();
+      ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'].forEach(function (k) {
+        var v = u.searchParams.get(k); if (v) keep.set(k, v);
+      });
+      if (d && /^\/deal(-inquiry)?(\.html)?$/.test(u.pathname)) {
+        u.pathname = u.pathname.replace(/\.html$/, '') + '/' + encodeURIComponent(d.toLowerCase());
+      }
+      u.search = keep.toString();
+      u.hash = '';
+      return Object.assign({}, event, { url: u.toString() });
+    } catch (e) { return event; }
+  });
+</script>
+<script defer src="/_vercel/insights/script.js"></script>
 </head>
 <body>
 <nav class="nav" id="nav">
