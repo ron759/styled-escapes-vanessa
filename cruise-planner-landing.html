@@ -262,7 +262,7 @@ body { font-family: var(--font-sans); background: var(--linen); color: var(--ink
   flex-shrink: 0; letter-spacing: 0.06em; text-transform: uppercase;
   overflow: hidden;
 }
-.about-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.about-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; flex-shrink: 0; }
 .about-copy h3 {
   font-family: var(--font-display); font-size: 18px; font-weight: 600;
   letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink);
@@ -411,7 +411,6 @@ footer {
 <div class="about-strip">
   <div class="about-avatar">
     <img src="vanessaphoto.jpg" alt="Vanessa" onerror="this.style.display='none'">
-    Photo here
   </div>
   <div class="about-copy">
     <h3>Hi, I&rsquo;m Vanessa!</h3>
