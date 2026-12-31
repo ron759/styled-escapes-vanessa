@@ -24,9 +24,10 @@
 //                                            sheet; feeds deals.html and deal.html
 //                                            through GET ?route=deals)
 //    → Optional:      INQUIRY_EMAIL_TO / INQUIRY_EMAIL_CC / SITE_URL /
-//                     INQUIRY_DAILY_LIMIT  (deal inquiry emails; see the
-//                     "Deal inquiry" section for defaults)
-//    → Deal inquiries send email with MailApp: the first deploy after adding
+//                     INQUIRY_DAILY_LIMIT / CHATBOT_EMAIL_DAILY_LIMIT
+//                     (deal inquiry and chatbot emails; see the "Deal inquiry"
+//                     and "Chatbot lead" sections for defaults)
+//    → Deal inquiries and chatbot leads send email with MailApp: the first deploy after adding
 //      them asks you to approve "Send email as you". Approve it once.
 //
 // 3. Create a Google Sheet:
@@ -379,12 +380,17 @@ function handleCRM(data) {
   // Every write runs under one script lock so overlapping saves (e.g. a chatbot
   // lead landing while Vanessa saves) can't hit the wrong sheet row.
   const lock = LockService.getScriptLock();
+  let out;
   lock.waitLock(20000);
   try {
-    return crmDispatch(data);
+    out = crmDispatch(data);
   } finally {
     lock.releaseLock();
   }
+  // The lead is saved by now. The AI draft and email are slow, so they run
+  // after the lock is released, and if they fail the lead is still in the CRM.
+  if (data.action === 'chatbotLead') return corsOutput(finishChatbotLead(data, out));
+  return out;
 }
 
 function crmDispatch(data) {
@@ -556,9 +562,11 @@ function crmDispatch(data) {
 
     // ── Chatbot: create-or-update from a chatbot submission ─────
     // Accepts { action:'chatbotLead', lead: { name, email, phone,
-    //   destination, dates, travelers, budget }, followUpText, interests }
+    //   destination, dates, travelers, budget }, interests, wantDraft }
     // Handles the duplicate check + write atomically on the server
-    // so the chatbot doesn't need two round-trips.
+    // so the chatbot doesn't need two round-trips. Returns a plain object:
+    // handleCRM passes it to finishChatbotLead (AI draft + email to Vanessa).
+    // Older copies of the page send followUpText instead of wantDraft.
     case 'chatbotLead': {
       const lead        = data.lead        || {};
       const followUpTxt = data.followUpText || '';
@@ -690,7 +698,7 @@ function crmDispatch(data) {
         tripId = trip.id;
       }
 
-      return corsOutput({ success: true, clientId, tripId, isNew: !existingClient });
+      return { success: true, clientId, tripId, isNew: !existingClient, merged: !!recent, submission };
     }
 
     default:
@@ -1100,6 +1108,104 @@ function findRecentChatbotTrip(clientId) {
   });
   mine.sort(function(a, b) { return Date.parse(b.createdAt) - Date.parse(a.createdAt); });
   return mine[0] || null;
+}
+
+// ================================================================
+// Chatbot lead: AI follow-up draft + email to Vanessa
+// ================================================================
+// Runs after the lead is saved. Uses the same recipients as deal inquiries
+// (INQUIRY_EMAIL_TO / INQUIRY_EMAIL_CC). Optional Script Property:
+//   CHATBOT_EMAIL_DAILY_LIMIT  (default 40 emails a day; leads past that are
+//                               still saved to the CRM, just not emailed)
+const CHATBOT_EMAIL_DAILY_LIMIT_DEFAULT = 40;
+
+function finishChatbotLead(data, saved) {
+  const sub = saved.submission;
+  let draft = clip(data.followUpText, 5000);
+  if (!draft && data.wantDraft) {
+    try {
+      draft = generateFollowUp(sub);
+      const ts = nowStr();
+      const lock = LockService.getScriptLock();
+      lock.waitLock(20000);
+      try {
+        getSheet(TAB_NOTES).appendRow([genId(), saved.clientId,
+          'AI Follow-Up Draft — ' + ts + '\n' +
+          '──────────────────────────────\n' + draft, ts]);
+      } finally {
+        lock.releaseLock();
+      }
+    } catch (err) {
+      console.error('chatbotLead draft: ' + err.message);
+    }
+  }
+  const emailed = sendChatbotLeadEmail(sub, draft, saved);
+  return { success: true, clientId: saved.clientId, tripId: saved.tripId, isNew: saved.isNew, emailed: emailed };
+}
+
+function chatbotEmailUnderDailyLimit() {
+  const P = PropertiesService.getScriptProperties();
+  const limit = parseInt(inquiryProp('CHATBOT_EMAIL_DAILY_LIMIT', ''), 10) || CHATBOT_EMAIL_DAILY_LIMIT_DEFAULT;
+  const today = todayStr();
+  const count = P.getProperty('CHATBOT_EMAIL_DATE') === today ? (parseInt(P.getProperty('CHATBOT_EMAIL_COUNT') || '0', 10) || 0) : 0;
+  if (count >= limit) return false;
+  P.setProperty('CHATBOT_EMAIL_DATE', today);
+  P.setProperty('CHATBOT_EMAIL_COUNT', String(count + 1));
+  return true;
+}
+
+// Emails Vanessa (CC Ron). A failed email never loses the CRM record.
+function sendChatbotLeadEmail(sub, draft, info) {
+  try {
+    if (!chatbotEmailUnderDailyLimit()) {
+      console.warn('chatbotLead email: daily limit reached, lead saved without an email');
+      return false;
+    }
+    const to = inquiryProp('INQUIRY_EMAIL_TO', INQUIRY_EMAIL_TO_DEFAULT);
+    const cc = inquiryProp('INQUIRY_EMAIL_CC', INQUIRY_EMAIL_CC_DEFAULT);
+    const oneLine = function (v) { return String(v || '').replace(/\s+/g, ' ').trim(); };
+    const heading = info.merged ? 'Updated trip inquiry' : 'New trip inquiry';
+    const who = oneLine(sub.name) || 'New lead';
+    const where = clip(oneLine(sub.destination), 80) || 'Trip';
+    const canReply = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(sub.email);
+    const rows = [
+      ['Name', sub.name || 'Not provided'],
+      ['Email', sub.email || 'Not provided'],
+      ['Phone', sub.phone || 'Not provided'],
+      ['Destination', sub.destination || 'Not provided'],
+      ['Dates', sub.dates || 'Not provided'],
+      ['Travelers', sub.travelers || 'Not provided'],
+      ['Budget', sub.budget || 'Not provided'],
+      ['In the CRM', info.isNew ? 'New client added' : 'Added to their existing client record']
+    ];
+    const draftText = draft || 'No draft this time. You\'ll need to write this one yourself.';
+    const text = rows.map(function (r) { return r[0] + ': ' + r[1]; }).join('\n') +
+                 '\n\nFollow-up draft:\n' + draftText +
+                 '\n\nA follow-up todo is on the CRM for tomorrow.';
+    const html =
+      '<div style="font-family:Georgia,serif;color:#060F1C;max-width:560px">' +
+      '<h2 style="color:#1A4A5C;font-weight:normal;margin:0 0 4px">' + heading + '</h2>' +
+      '<p style="color:#C4503A;margin:0 0 16px;font-family:Arial,sans-serif;font-size:14px">From the website chatbot</p>' +
+      '<table style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:14px">' +
+      rows.map(function (r) {
+        return '<tr><td style="padding:6px 14px 6px 0;color:#1A4A5C;vertical-align:top;white-space:nowrap"><strong>' + inquiryEsc(r[0]) + '</strong></td>' +
+               '<td style="padding:6px 0;white-space:pre-wrap">' + inquiryEsc(r[1]) + '</td></tr>';
+      }).join('') +
+      '</table>' +
+      '<h3 style="color:#1A4A5C;font-weight:normal;margin:22px 0 8px">Follow-up draft</h3>' +
+      '<div style="background:#FBF7F0;border-left:3px solid #C8852A;padding:12px 16px;font-family:Arial,sans-serif;font-size:14px;white-space:pre-wrap">' + inquiryEsc(draftText) + '</div>' +
+      '<p style="font-family:Arial,sans-serif;font-size:14px;margin-top:18px">A follow-up todo is on the CRM for tomorrow.</p>' +
+      (canReply ? '<p style="font-family:Arial,sans-serif;font-size:12px;color:#777">Reply to this email to answer ' + inquiryEsc(who) + ' directly.</p>' : '') +
+      '</div>';
+    const msg = { to: to, subject: heading + ' — ' + who + ' · ' + where, body: text, htmlBody: html, name: 'Styled Escapes website' };
+    if (canReply) msg.replyTo = sub.email;
+    if (cc && String(cc).toLowerCase() !== 'none') msg.cc = cc;
+    MailApp.sendEmail(msg);
+    return true;
+  } catch (err) {
+    console.error('chatbotLead email: ' + err.message);
+    return false;
+  }
 }
 
 // ================================================================
