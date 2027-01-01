@@ -809,14 +809,18 @@ function crmGasPost(payload) {
   }).then(function(r) { return r.json(); }).catch(function() { return null; });
 }
 
-function saveToCRM(firstName, lastName, email, quizNote, onDone) {
-  // Live site: one server-side call (create-or-update + note). The public page
-  // never reads the client list.
+function saveToCRM(firstName, lastName, email, quizNote, resultLabel, onDone) {
+  // Live site: one server-side call (create-or-update + note + next-day
+  // follow-up todo; the server also emails Vanessa). The public page never
+  // reads the client list.
   if (CRM_GAS_URL && CRM_GAS_URL !== 'YOUR_GAS_WEB_APP_URL') {
+    var who = (firstName + ' ' + lastName).trim();
     crmGasPost({
       type: 'crm', action: 'leadCapture',
       lead: { firstName: firstName, lastName: lastName, email: email },
-      source: 'Quiz — Travel Style', interests: [], note: quizNote
+      source: 'Quiz — Travel Style', interests: [], note: quizNote,
+      todo: { text: 'Follow up with ' + who + ' — Travel Style Quiz result: ' + resultLabel, dueDays: 1 },
+      quiz: { quiz: 'Travel Style Quiz', result: resultLabel }
     }).then(function() { if (onDone) onDone(); });
     return;
   }
@@ -951,13 +955,14 @@ function revealResult() {
 
   // Determine winning travel type for the note
   var winner = Object.keys(scores).reduce(function(a, b) { return scores[a] >= scores[b] ? a : b; });
-  var typeLabels = { relax: 'The Relaxer', explore: 'The Explorer', adventure: 'The Adventurer', romance: 'The Romantic' };
-  var quizNote = 'Completed the Travel Style Quiz. Result: ' + (typeLabels[winner] || winner) + '.';
+  // Same label the visitor sees on their result card
+  var resultLabel = (results[winner] && results[winner].type) || winner;
+  var quizNote = 'Completed the Travel Style Quiz. Result: ' + resultLabel + '.';
 
   var btn = document.querySelector('.email-submit');
   if (btn) { btn.disabled = true; btn.textContent = 'One moment…'; }
 
-  saveToCRM(firstName, lastName, email, quizNote, function() {
+  saveToCRM(firstName, lastName, email, quizNote, resultLabel, function() {
     showResult(firstName);
   });
 }

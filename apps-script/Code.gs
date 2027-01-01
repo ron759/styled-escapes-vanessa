@@ -527,22 +527,22 @@ function crmDispatch(data) {
           const sheet  = getSheet(TAB_CLIENTS);
           const row    = findRow(sheet, clientId);
           if (row > 0) {
-            sheet.getRange(row, 1, 1, 10).setValues([[
+            sheet.getRange(row, 1, 1, 10).setValues([sheetSafeRow([
               existing.id, existing.name, existing.email || '', phone,
               existing.address || '', existing.bday || '', existing.source || '',
               JSON.stringify(merged), existing.general_notes || '', existing.created || ts
-            ]]);
+            ])]);
           }
         } else {
           clientId = genId();
-          getSheet(TAB_CLIENTS).appendRow([
+          getSheet(TAB_CLIENTS).appendRow(sheetSafeRow([
             clientId, name, clip(L.email, 200), clip(L.phone, 40), '', '', source,
             JSON.stringify(interests), clip(data.generalNotes, 1000), ts
-          ]);
+          ]));
         }
 
         if (data.note) {
-          getSheet(TAB_NOTES).appendRow([genId(), clientId, clip(data.note, 2000), ts]);
+          getSheet(TAB_NOTES).appendRow(sheetSafeRow([genId(), clientId, clip(data.note, 2000), ts]));
         }
         if (data.todo && data.todo.text) {
           const due = new Date();
@@ -550,10 +550,22 @@ function crmDispatch(data) {
           const dueStr = due.getFullYear() + '-' +
             String(due.getMonth() + 1).padStart(2, '0') + '-' +
             String(due.getDate()).padStart(2, '0');
-          getSheet(TAB_TODOS).appendRow([genId(), clientId, clip(data.todo.text, 300), dueStr, 'false', ts]);
+          getSheet(TAB_TODOS).appendRow(sheetSafeRow([genId(), clientId, clip(data.todo.text, 300), dueStr, 'false', ts]));
+        }
+        // Quizzes also email Vanessa, like the chatbot and deal inquiries do.
+        let emailed;
+        const quiz = quizLeadInfo(data.quiz);
+        if (quiz) {
+          emailed = sendQuizLeadEmail({
+            name: (existing && existing.name) || name, email: clip(L.email, 200),
+            quiz: quiz.quiz, result: quiz.result, isNew: !existing,
+            todo: !!(data.todo && data.todo.text)
+          });
         }
         // Deliberately returns no client data.
-        return corsOutput({ success: true, isNew: !existing });
+        const out = { success: true, isNew: !existing };
+        if (quiz) out.emailed = emailed;
+        return corsOutput(out);
       }
     }
 
@@ -608,7 +620,7 @@ function crmDispatch(data) {
         const sheet = getSheet(TAB_CLIENTS);
         const row   = findRow(sheet, clientId);
         if (row > 0) {
-          sheet.getRange(row, 1, 1, 10).setValues([[
+          sheet.getRange(row, 1, 1, 10).setValues([sheetSafeRow([
             existingClient.id,
             existingClient.name,
             existingClient.email   || '',
@@ -619,13 +631,13 @@ function crmDispatch(data) {
             JSON.stringify(existingClient.interests),
             existingClient.general_notes || '',
             existingClient.created       || timestamp
-          ]]);
+          ])]);
         }
 
       } else {
         // ── CREATE: new client record ────────────────────────────
         clientId = genId();
-        getSheet(TAB_CLIENTS).appendRow([
+        getSheet(TAB_CLIENTS).appendRow(sheetSafeRow([
           clientId,
           lead.name    || 'Unknown',
           lead.email   || '',
@@ -636,15 +648,15 @@ function crmDispatch(data) {
           JSON.stringify(interests),
           '',                          // general_notes
           timestamp                    // created
-        ]);
+        ]));
       }
 
       // ── Write trip summary note ──────────────────────────────
-      getSheet(TAB_NOTES).appendRow([genId(), clientId, tripSummary, timestamp]);
+      getSheet(TAB_NOTES).appendRow(sheetSafeRow([genId(), clientId, tripSummary, timestamp]));
 
       // ── Write follow-up draft note ───────────────────────────
       if (followUpTxt) {
-        getSheet(TAB_NOTES).appendRow([genId(), clientId, followUpNote, timestamp]);
+        getSheet(TAB_NOTES).appendRow(sheetSafeRow([genId(), clientId, followUpNote, timestamp]));
       }
 
       // ── Trip: the chatbot answers become a Trip on this client ──
@@ -801,6 +813,15 @@ function cellStr(row, i) {
 function clip(v, n) {
   return String(v === undefined || v === null ? '' : v).slice(0, n);
 }
+// Formula guard for anything a public form can put in a cell. A text value
+// that starts with = + - @ or a tab/return would be read by Sheets as a
+// formula, so it gets Sheets' own quote prefix ('), which marks the cell as
+// plain text. Sheets doesn't show that apostrophe or return it on read, so
+// normal values look exactly the same. Numbers, dates and booleans pass as is.
+function sheetSafe(v) {
+  return (typeof v === 'string' && /^[=+\-@\t\r]/.test(v)) ? "'" + v : v;
+}
+function sheetSafeRow(row) { return row.map(sheetSafe); }
 function nowIso() { return new Date().toISOString(); }
 function todayStr() { return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'); }
 function addDaysStr(dateStr, n) {
@@ -832,7 +853,7 @@ function tripToRow(t) {
       if (v === undefined || v === null || v === '') return '';
       return typeof v === 'string' ? v : JSON.stringify(v);
     }
-    return v === undefined || v === null ? '' : v;
+    return v === undefined || v === null ? '' : sheetSafe(v);
   });
 }
 function getTrips() {
@@ -979,7 +1000,7 @@ function removeTodoRow(id) { deleteRowById(getSheet(TAB_TODOS), id); }
 function createAutoTodo(trip, key, text, due) {
   const t = { id: genId(), clientId: trip.clientId, text: text, due: due, done: false,
               created: nowStr(), tripId: trip.id, autoKey: key };
-  getSheet(TAB_TODOS).appendRow([t.id, t.clientId, t.text, t.due, 'false', t.created, t.tripId, t.autoKey]);
+  getSheet(TAB_TODOS).appendRow(sheetSafeRow([t.id, t.clientId, t.text, t.due, 'false', t.created, t.tripId, t.autoKey]));
   return t;
 }
 
@@ -1129,9 +1150,9 @@ function finishChatbotLead(data, saved) {
       const lock = LockService.getScriptLock();
       lock.waitLock(20000);
       try {
-        getSheet(TAB_NOTES).appendRow([genId(), saved.clientId,
+        getSheet(TAB_NOTES).appendRow(sheetSafeRow([genId(), saved.clientId,
           'AI Follow-Up Draft — ' + ts + '\n' +
-          '──────────────────────────────\n' + draft, ts]);
+          '──────────────────────────────\n' + draft, ts]));
       } finally {
         lock.releaseLock();
       }
@@ -1204,6 +1225,82 @@ function sendChatbotLeadEmail(sub, draft, info) {
     return true;
   } catch (err) {
     console.error('chatbotLead email: ' + err.message);
+    return false;
+  }
+}
+
+// ================================================================
+// Quiz lead email  (public: travel-style-quiz.html, caribbean-island-quiz.html)
+// ================================================================
+// The quizzes send leadCapture with quiz:{ quiz, result } plus the usual
+// next-day follow-up todo. The lead is saved first; then Vanessa gets the
+// same style of email as chatbot leads (same INQUIRY_EMAIL_TO / _CC).
+// Optional Script Property:
+//   QUIZ_EMAIL_DAILY_LIMIT  (default 40 emails a day; leads past that are
+//                            still saved to the CRM, just not emailed)
+const QUIZ_NAMES_OK = ['Travel Style Quiz', 'Caribbean Island Quiz'];
+const QUIZ_EMAIL_DAILY_LIMIT_DEFAULT = 40;
+
+function quizLeadInfo(q) {
+  if (!q || QUIZ_NAMES_OK.indexOf(q.quiz) < 0) return null;
+  return { quiz: q.quiz, result: clip(String(q.result || '').replace(/\s+/g, ' ').trim(), 80) || 'Not recorded' };
+}
+
+function quizEmailUnderDailyLimit() {
+  const P = PropertiesService.getScriptProperties();
+  const limit = parseInt(inquiryProp('QUIZ_EMAIL_DAILY_LIMIT', ''), 10) || QUIZ_EMAIL_DAILY_LIMIT_DEFAULT;
+  const today = todayStr();
+  const count = P.getProperty('QUIZ_EMAIL_DATE') === today ? (parseInt(P.getProperty('QUIZ_EMAIL_COUNT') || '0', 10) || 0) : 0;
+  if (count >= limit) return false;
+  P.setProperty('QUIZ_EMAIL_DATE', today);
+  P.setProperty('QUIZ_EMAIL_COUNT', String(count + 1));
+  return true;
+}
+
+// Emails Vanessa (CC Ron). A failed email never loses the CRM record.
+function sendQuizLeadEmail(info) {
+  try {
+    if (typeof MailApp === 'undefined') return false;
+    if (!quizEmailUnderDailyLimit()) {
+      console.warn('quiz lead email: daily limit reached, lead saved without an email');
+      return false;
+    }
+    const to = inquiryProp('INQUIRY_EMAIL_TO', INQUIRY_EMAIL_TO_DEFAULT);
+    const cc = inquiryProp('INQUIRY_EMAIL_CC', INQUIRY_EMAIL_CC_DEFAULT);
+    const oneLine = function (v) { return String(v || '').replace(/\s+/g, ' ').trim(); };
+    const who = clip(oneLine(info.name), 120) || 'New lead';
+    const canReply = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(info.email);
+    const rows = [
+      ['Name', who],
+      ['Email', info.email || 'Not provided'],
+      ['Quiz', info.quiz],
+      ['Result', info.result],
+      ['In the CRM', info.isNew ? 'New client added' : 'Added to their existing client record']
+    ];
+    const todoLine = info.todo ? 'A follow-up todo is on the CRM for tomorrow.' : '';
+    const text = rows.map(function (r) { return r[0] + ': ' + r[1]; }).join('\n') +
+                 (todoLine ? '\n\n' + todoLine : '');
+    const html =
+      '<div style="font-family:Georgia,serif;color:#060F1C;max-width:560px">' +
+      '<h2 style="color:#1A4A5C;font-weight:normal;margin:0 0 4px">New quiz lead</h2>' +
+      '<p style="color:#C4503A;margin:0 0 16px;font-family:Arial,sans-serif;font-size:14px">From the ' + inquiryEsc(info.quiz) + '</p>' +
+      '<table style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:14px">' +
+      rows.map(function (r) {
+        return '<tr><td style="padding:6px 14px 6px 0;color:#1A4A5C;vertical-align:top;white-space:nowrap"><strong>' + inquiryEsc(r[0]) + '</strong></td>' +
+               '<td style="padding:6px 0;white-space:pre-wrap">' + inquiryEsc(r[1]) + '</td></tr>';
+      }).join('') +
+      '</table>' +
+      (todoLine ? '<p style="font-family:Arial,sans-serif;font-size:14px;margin-top:18px">' + todoLine + '</p>' : '') +
+      (canReply ? '<p style="font-family:Arial,sans-serif;font-size:12px;color:#777">Reply to this email to answer ' + inquiryEsc(who) + ' directly.</p>' : '') +
+      '</div>';
+    const msg = { to: to, subject: 'New quiz lead — ' + who + ' · ' + info.quiz + ': ' + info.result,
+                  body: text, htmlBody: html, name: 'Styled Escapes website' };
+    if (canReply) msg.replyTo = info.email;
+    if (cc && String(cc).toLowerCase() !== 'none') msg.cc = cc;
+    MailApp.sendEmail(msg);
+    return true;
+  } catch (err) {
+    console.error('quiz lead email: ' + err.message);
     return false;
   }
 }
@@ -1362,16 +1459,16 @@ function dealInquiryAction(data) {
     if (row > 0) {
       const old = sheet.getRange(row, 1, 1, 12).getValues()[0];
       // Only fill blanks; never overwrite what Vanessa has on file
-      if (!cellStr(old, 3) && sub.phone) sheet.getRange(row, 4).setValue(sub.phone);
+      if (!cellStr(old, 3) && sub.phone) sheet.getRange(row, 4).setValue(sheetSafe(sub.phone));
       if (!cellStr(old, 10) && sub.bestTime) sheet.getRange(row, 11).setValue(sub.bestTime);
       if (!cellStr(old, 11) && sub.contactMethod) sheet.getRange(row, 12).setValue(sub.contactMethod);
     }
   } else {
     clientId = genId();
-    getSheet(TAB_CLIENTS).appendRow([
+    getSheet(TAB_CLIENTS).appendRow(sheetSafeRow([
       clientId, name, email, sub.phone, '', '', 'Website deal', JSON.stringify([]),
       '', ts, sub.bestTime, sub.contactMethod
-    ]);
+    ]));
   }
 
   // ── Note on the client (shows on the Notes tab) ─────────────────
@@ -1390,7 +1487,7 @@ function dealInquiryAction(data) {
     'Phone:        ' + (sub.phone || 'Not provided') + '\n' +
     'Prefers:      ' + ([sub.contactMethod, sub.bestTime].filter(Boolean).join(', ') || 'Not provided') + '\n' +
     'Message:      ' + (sub.message || '—');
-  getSheet(TAB_NOTES).appendRow([genId(), clientId, noteText, ts]);
+  getSheet(TAB_NOTES).appendRow(sheetSafeRow([genId(), clientId, noteText, ts]));
 
   // ── Trip ────────────────────────────────────────────────────────
   const clientObj = { id: clientId, name: (existing && existing.name) || name };

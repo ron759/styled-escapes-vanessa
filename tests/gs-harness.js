@@ -6,6 +6,16 @@ function createBackend(opts) {
   opts = opts || {};
   const props = Object.assign({ PROXY_SECRET: 's', SESSION_KEY: 'k', CRM_PASSWORD: 'pw', REQUIRE_TOKEN: 'true', CRM_SHEET_ID: 'sheet' }, opts.props || {});
   const tabs = {};            // name -> { rows: [[...]], frozen, formats }
+  // Like Sheets: a leading ' marks a text cell and isn't kept in the value.
+  // A text value that starts with = + - @ tab or return, written WITHOUT that
+  // prefix, is what Sheets would treat as a formula: it's logged in formulas.
+  const formulas = [];
+  const cell = (name, v) => {
+    if (typeof v !== 'string') return v;
+    if (v[0] === "'") return v.slice(1);
+    if (/^[=+\-@\t\r]/.test(v)) formulas.push({ tab: name, value: v });
+    return v;
+  };
   let fixedNow = opts.now ? new Date(opts.now).getTime() : null;
 
   function Sheet(name) {
@@ -19,13 +29,13 @@ function createBackend(opts) {
         nr = nr || 1; nc = nc || 1;
         return {
           getValues() { const out = []; for (let i = 0; i < nr; i++) { const row = []; for (let j = 0; j < nc; j++) { const v = (t.rows[r - 1 + i] || [])[c - 1 + j]; row.push(v === undefined ? '' : v); } out.push(row); } return out; },
-          setValues(vals) { vals.forEach((vr, i) => { const rr = (t.rows[r - 1 + i] = t.rows[r - 1 + i] || []); vr.forEach((v, j) => { rr[c - 1 + j] = v; }); }); return this; },
-          setValue(v) { const rr = (t.rows[r - 1] = t.rows[r - 1] || []); rr[c - 1] = v; return this; },
+          setValues(vals) { vals.forEach((vr, i) => { const rr = (t.rows[r - 1 + i] = t.rows[r - 1 + i] || []); vr.forEach((v, j) => { rr[c - 1 + j] = cell(name, v); }); }); return this; },
+          setValue(v) { const rr = (t.rows[r - 1] = t.rows[r - 1] || []); rr[c - 1] = cell(name, v); return this; },
           setBackground() { return this; }, setFontColor() { return this; }, setFontWeight() { return this; },
           setNumberFormat() { t.formats = true; return this; }
         };
       },
-      appendRow(vals) { t.rows.push(vals.slice()); },
+      appendRow(vals) { t.rows.push(vals.map(v => cell(name, v))); },
       deleteRow(n) { t.rows.splice(n - 1, 1); },
       setFrozenRows() {},
     };
@@ -75,7 +85,7 @@ function createBackend(opts) {
   }
   function login() { return post({ type: 'crmAuth', password: 'pw' }).token; }
   return {
-    ctx, props, tabs, post, get, login,
+    ctx, props, tabs, formulas, post, get, login,
     setNow(iso) { fixedNow = new RealDate(iso).getTime(); },
     seedLegacy(clients, todos) {
       // Pre-upgrade sheet: 10-col Clients header, 6-col Todos header
