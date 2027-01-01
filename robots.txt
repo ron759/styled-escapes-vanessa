@@ -1,0 +1,7 @@
+# Styled Escapes by Vanessa
+# Vanessa's internal tools carry a noindex tag instead of being blocked here,
+# so search engines can see that tag and keep them out of results.
+User-agent: *
+Allow: /
+
+Sitemap: https://www.styledescapesbyvanessa.com/sitemap.xml
